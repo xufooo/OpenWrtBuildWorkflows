@@ -49,8 +49,8 @@ BOOT_PAYLOADS = {"fit": b"\xd0\x0d\xfe\xed", "boot-script": b"\x27\x05\x19\x56"}
 UHTTPD_SOURCE_DATE = "2026-11-05"
 UHTTPD_SOURCE_VERSION = "93b05e0b65d91c23c5aa8fdde378df1f174ec71d"
 DNSMASQ_PATCHES = (
-    "001-fix_severe_SIGHUP_reload_slowdown.patch",
-    "002-tune-store_name-fix-in-47864f3.patch",
+    "fix-severe-SIGHUP-reload-slowdown.patch",
+    "tune-store_name-fix-in-47864f3.patch",
 )
 KERNEL_MODULES = (
     "kmod-ifb", "kmod-nf-nat", "kmod-nft-nat", "kmod-nft-offload",
@@ -155,10 +155,10 @@ def check_package_backports(tree):
     """Require the backported dnsmasq fix and uhttpd update in the prepared tree."""
     dnsmasq = tree / "package/network/services/dnsmasq"
     for name in DNSMASQ_PATCHES:
-        patch = dnsmasq / "patches" / name
-        if not patch.is_file():
+        patches = list((dnsmasq / "patches").glob(f"[0-9][0-9][0-9]-{name}"))
+        if len(patches) != 1:
             raise SystemExit(f"dnsmasq host-load backport patch missing: {name}")
-        body = patch.read_text()
+        body = patches[0].read_text()
         if "store_name" not in body or "+++ b/" not in body:
             raise SystemExit(f"dnsmasq host-load backport patch is not the store_name fix: {name}")
     recipe = (dnsmasq / "Makefile").read_text()
@@ -178,6 +178,7 @@ def check_prepared(tree):
     firewalls = list(tree.glob("build_dir/target-*/firewall4-*/root/usr/share/ucode/fw4.uc"))
     if len(kernels) != 1 or "void nf_nat_fullcone_helpers_register(void)" not in kernels[0].read_text():
         raise SystemExit("Prepared kernel lacks BCM FullCone support")
+    check_prepared_data_path(kernels[0].parents[2])
     if len(firewalls) != 1 or "function nft_try_brcmfullcone" not in firewalls[0].read_text():
         raise SystemExit("Prepared firewall4 lacks BCM FullCone support")
     check_fullcone_defaults((firewalls[0].parents[3] / "etc/config/firewall").read_text())
@@ -195,6 +196,19 @@ def check_prepared(tree):
         sqm[0].read_text(),
     )
     print("Prepared FullCone, PCIe and native forwarding sources passed (not a runtime network test)")
+
+
+def check_prepared_data_path(kernel):
+    if kernel.name != f"linux-{LOCK['openwrt']['kernel_version']}":
+        raise SystemExit(f"Unexpected prepared kernel: {kernel.name}")
+    pppoe = (kernel / "drivers/net/ppp/pppoe.c").read_text()
+    flow = (kernel / "net/netfilter/nf_flow_table_ip.c").read_text()
+    if "synchronize_net();" not in pppoe or "features &= ~NETIF_F_GSO_SOFTWARE;" not in pppoe:
+        raise SystemExit("Prepared PPPoE lacks the RCU or GSO fix")
+    if ("skb_vlan_tag_get_id(skb)" not in flow
+            or len(re.findall(r"nf_flow_encap_pop\(skb, tuplehash\);\s*"
+                              r"(?:thoff -= ctx->offset;\s*)?skb_set_transport_header", flow)) != 2):
+        raise SystemExit("Prepared flowtable lacks the VLAN key or transport-header fix")
 
 
 def replace_once(path, before, after):
@@ -246,14 +260,12 @@ def prepare_integrations(tree):
 
 def prepare(tree):
     checkout(LOCK["openwrt"], tree)
-    apply_package_backports(tree)
-    # The release already pins all official feeds. Use GitHub mirrors, same SHAs.
-    feeds = (tree / "feeds.conf.default").read_text()
-    feeds = feeds.replace("https://git.openwrt.org/feed/packages.git", "https://github.com/openwrt/packages.git")
-    feeds = feeds.replace("https://git.openwrt.org/project/luci.git", "https://github.com/openwrt/luci.git")
-    feeds = feeds.replace("https://git.openwrt.org/feed/routing.git", "https://github.com/openwrt/routing.git")
-    feeds = feeds.replace("https://git.openwrt.org/feed/telephony.git", "https://github.com/openwrt/telephony.git")
+    check_package_backports(tree)
+    feeds = locked_feeds((tree / "feeds.conf.default").read_text())
     (tree / "feeds.conf").write_text(feeds)
+    for name, commit in LOCK["official_feeds"].items():
+        checkout({"url": f"https://github.com/openwrt/{name}.git", "commit": commit},
+                 tree / "feeds" / name)
     run("./scripts/feeds", "update", "-a", cwd=tree)
     run("./scripts/feeds", "install", "-a", cwd=tree)
     prepare_fullcone(tree)
@@ -295,25 +307,31 @@ def prepare(tree):
     shutil.copyfile(HERE / "config.seed", tree / ".config")
     shutil.copyfile(HERE / "sources.lock.json", tree / "sources.lock.buildinfo")
     revisions = {}
-    for feed in (tree / "feeds").iterdir():
-        if feed.is_dir() and (feed / ".git").exists():
-            revisions[feed.name] = run("git", "rev-parse", "HEAD", cwd=feed, capture=True).strip()
+    for name, expected in LOCK["official_feeds"].items():
+        actual = run("git", "rev-parse", "HEAD", cwd=tree / "feeds" / name, capture=True).strip()
+        if actual != expected:
+            raise SystemExit(f"Official feed revision mismatch: {name}")
+        revisions[name] = actual
     (tree / "feeds.revisions.buildinfo").write_text(json.dumps(revisions, indent=2) + "\n")
 
 
-def apply_package_backports(tree):
-    for commit in LOCK["openwrt_package_backports"]:
-        # Each depth-limited fetch gets its own shallow boundary.
-        with tempfile.TemporaryDirectory(prefix="openwrt-backport-") as scratch:
-            run("git", "init", "-q", cwd=scratch)
-            run("git", "fetch", "--no-tags", "--depth=2", LOCK["openwrt"]["url"],
-                commit, cwd=scratch)
-            diff = subprocess.check_output(
-                ["git", "diff", "--binary", f"{commit}^", commit], cwd=scratch)
-        if not diff:
-            raise SystemExit(f"Empty OpenWrt package backport: {commit}")
-        subprocess.run(["git", "apply", "--index"], cwd=tree,
-                       input=diff, check=True)
+def locked_feeds(source):
+    lines = []
+    seen = set()
+    for line in source.splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            parts = line.split()
+            if (len(parts) != 3 or parts[0] != "src-git" or parts[1] in seen
+                    or parts[1] not in LOCK["official_feeds"]
+                    or not parts[2].endswith(";openwrt-25.12")):
+                raise SystemExit(f"Unexpected official feed declaration: {line}")
+            name = parts[1]
+            seen.add(name)
+            line = f"src-git {name} https://github.com/openwrt/{name}.git^{LOCK['official_feeds'][name]}"
+        lines.append(line)
+    if seen != set(LOCK["official_feeds"]):
+        raise SystemExit("Official feed declarations do not match the lock")
+    return "\n".join(lines) + "\n"
 
 
 def check_config(tree):

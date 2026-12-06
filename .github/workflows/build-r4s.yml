@@ -74,7 +74,7 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: r4s-openwrt-25.12.6-net-tune-${{ github.run_number }}
+          name: r4s-openwrt-25.12-maintenance-${{ github.run_number }}
           path: r4s-output/
           if-no-files-found: error
           retention-days: 30

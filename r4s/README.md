@@ -1,8 +1,9 @@
 # R4S firmware build
 
-OpenWrt 25.12.6, rockchip/armv8, NanoPi R4S squashfs image. The source commit
-and extra package repositories are recorded in sources.lock.json; official
-feeds use the exact revisions supplied by the OpenWrt release.
+OpenWrt 25.12 maintenance snapshot with Linux 6.12.120, rockchip/armv8,
+NanoPi R4S squashfs image. The base commit, official 25.12 feeds and extra
+package repositories are pinned in sources.lock.json. This is not a new
+official point release.
 
 Includes PassWall (nftables), Xray, sing-box, MosDNS, Lucky, Argon, SQM,
 nlbwmon, UPnP, WOL, ttyd, file manager and diagnostic tools. No Docker.
@@ -55,12 +56,12 @@ build is not a claim of hardware boot validation or increased performance.
 
 ## Additional integrations
 
-- Backport the OpenWrt 25.12 branch's dnsmasq 2.93 fix for slow loading and
-  reloading of large hosts files. This does not change MosDNS configuration.
-- Apply the official October and November uhttpd package updates. These
-  improve request handling and stop one source monopolizing LuCI script slots.
-  Exact package commits are listed separately from the base release in
-  `sources.lock.json`; no application defaults are imported.
+- Use the maintenance branch's dnsmasq 2.93 updates, including the large hosts
+  reload fix, and the official uhttpd request-slot update. The base already
+  includes these commits; no duplicate backports or MosDNS settings are added.
+- Carry the upstream PPPoE session lookup, VLAN flowtable key and post-decap
+  transport header fixes. Retain the local PPPoE GRO/GSO corrections and
+  rebase FullCone's NAT context onto the upstream range initialization.
 
 - Add anaelorlinski's PCIe PHY reset-on-probe fix, preserving the upstream lane
   power-on fix. This targets warm-reboot initialization, not faster Ethernet.
@@ -102,8 +103,8 @@ not perform router experiments or import private device test records.
 
 ## R4S network tuning candidate
 
-This candidate keeps OpenWrt 25.12.6, the same kernel, drivers and official SQM
-package. It ships a separate opt-in SQM profile, without enabling SQM or flow
+This candidate keeps the official driver selection and SQM package.
+It ships a separate opt-in SQM profile, without enabling SQM or flow
 offloading or embedding site-specific bandwidth limits. It is not a verified
 fix for WAN throughput loss. No router operations or speed tests run from CI.
 

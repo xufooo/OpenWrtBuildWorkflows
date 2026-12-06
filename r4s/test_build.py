@@ -116,7 +116,8 @@ class BuildTests(unittest.TestCase):
             def checkout(spec, destination):
                 destination.mkdir(parents=True, exist_ok=True)
                 if spec is build.LOCK["openwrt"]:
-                    (destination / "feeds.conf.default").write_text("")
+                    (destination / "feeds.conf.default").write_text(self.feed_declarations())
+                    self.backport_fixture(destination)
                     self.fullcone_fixture(destination)
                     self.integration_fixture(destination)
                     golang = destination / "feeds/packages/lang/golang/golang1.27/Makefile"
@@ -138,11 +139,15 @@ class BuildTests(unittest.TestCase):
                     (destination / "xray-core").mkdir()
                     (destination / "xray-core/Makefile").write_text("PKG_BUILD_DEPENDS:=golang/host\n")
 
+            def run(*args, cwd=None, **kwargs):
+                if args == ("git", "rev-parse", "HEAD"):
+                    return build.LOCK["official_feeds"][cwd.name] + "\n"
+
             with (patch.object(build, "checkout", side_effect=checkout),
-                  patch.object(build, "run"),
-                  patch.object(build, "apply_package_backports") as backports):
+                  patch.object(build, "run", side_effect=run)):
                 build.prepare(tree)
-            backports.assert_called_once_with(tree)
+            self.assertEqual(json.loads((tree / "feeds.revisions.buildinfo").read_text()),
+                             build.LOCK["official_feeds"])
             extras = tree / "package" / "r4s-extras"
             self.assertTrue((extras / "luci-theme-argon").is_dir())
             self.assertFalse((extras / "argon").exists())
@@ -156,11 +161,25 @@ class BuildTests(unittest.TestCase):
             self.assertIn("PKG_BUILD_DEPENDS:=golang1.27/host", (extras / "passwall_packages/xray-core/Makefile").read_text())
             build.check_fullcone(tree)
 
+    def feed_declarations(self):
+        return "".join(f"src-git {name} https://example.org/{name}.git;openwrt-25.12\n"
+                       for name in build.LOCK["official_feeds"])
+
+    def test_lock_rejects_unexpected_maintenance_feeds(self):
+        source = self.feed_declarations()
+        for name, rev in build.LOCK["official_feeds"].items():
+            self.assertIn(f"src-git {name} https://github.com/openwrt/{name}.git^{rev}",
+                          build.locked_feeds(source))
+        for invalid in (source + source, source.replace("openwrt-25.12", "main", 1),
+                        source.rsplit("\n", 2)[0]):
+            with self.assertRaisesRegex(SystemExit, "[Ff]eed"):
+                build.locked_feeds(invalid)
+
     def backport_fixture(self, tree):
         dnsmasq = tree / "package/network/services/dnsmasq"
         (dnsmasq / "patches").mkdir(parents=True, exist_ok=True)
-        for name in build.DNSMASQ_PATCHES:
-            (dnsmasq / "patches" / name).write_text(
+        for i, name in enumerate(build.DNSMASQ_PATCHES, 5):
+            (dnsmasq / "patches" / f"{i:03}-{name}").write_text(
                 "--- a/src/cache.c\n+++ b/src/cache.c\n-store_name\n+store_name_fixed\n")
         (dnsmasq / "Makefile").write_text("PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=2\n")
         uhttpd = tree / "package/network/services/uhttpd"
@@ -210,9 +229,19 @@ class BuildTests(unittest.TestCase):
             tree = Path(temp)
             self.make_config(tree)
             self.backport_fixture(tree)
-            kernel = tree / "build_dir/target-aarch64/linux-rockchip_armv8/linux-6.12.112/net/netfilter/nf_nat_masquerade.c"
+            version = build.LOCK["openwrt"]["kernel_version"]
+            kernel = tree / f"build_dir/target-aarch64/linux-rockchip_armv8/linux-{version}/net/netfilter/nf_nat_masquerade.c"
             kernel.parent.mkdir(parents=True)
             kernel.write_text("void nf_nat_fullcone_helpers_register(void) {}\n")
+            pppoe = kernel.parents[2] / "drivers/net/ppp/pppoe.c"
+            pppoe.parent.mkdir(parents=True)
+            pppoe.write_text("synchronize_net();\nfeatures &= ~NETIF_F_GSO_SOFTWARE;\n")
+            flow = kernel.with_name("nf_flow_table_ip.c")
+            flow.write_text("skb_vlan_tag_get_id(skb);\n"
+                            "nf_flow_encap_pop(skb, tuplehash);\nthoff -= ctx->offset;\n"
+                            "skb_set_transport_header(skb, thoff);\n"
+                            "nf_flow_encap_pop(skb, tuplehash);\n"
+                            "skb_set_transport_header(skb, sizeof(*ip6h));\n")
             root = tree / "build_dir/target-aarch64/firewall4-2026/root"
             fw4 = root / "usr/share/ucode/fw4.uc"
             fw4.parent.mkdir(parents=True)
@@ -233,6 +262,11 @@ class BuildTests(unittest.TestCase):
             sqm.parent.mkdir(parents=True)
             sqm.write_text("stock sqm init\n")
             build.check_prepared(tree)
+            fixed_flow = flow.read_text()
+            flow.write_text(fixed_flow.replace("skb_set_transport_header(skb, thoff);\n", ""))
+            with self.assertRaisesRegex(SystemExit, "Prepared flowtable"):
+                build.check_prepared(tree)
+            flow.write_text(fixed_flow)
             fw4.write_text("stock fw4\n")
             with self.assertRaisesRegex(SystemExit, "Prepared firewall4"):
                 build.check_prepared(tree)
@@ -612,8 +646,8 @@ class BuildTests(unittest.TestCase):
             tree = Path(temp)
             patches = tree / "package/network/services/dnsmasq/patches"
             patches.mkdir(parents=True)
-            for name in build.DNSMASQ_PATCHES:
-                (patches / name).write_text(
+            for i, name in enumerate(build.DNSMASQ_PATCHES, 5):
+                (patches / f"{i:03}-{name}").write_text(
                     "--- a/src/cache.c\n+++ b/src/cache.c\n@@ -1 +1 @@\n-store_name\n+store_name_fixed\n")
             (tree / "package/network/services/dnsmasq/Makefile").write_text("PKG_RELEASE:=2\n")
             (tree / "package/network/services/uhttpd").mkdir(parents=True)
@@ -621,10 +655,11 @@ class BuildTests(unittest.TestCase):
                 f"PKG_RELEASE:=1\nPKG_SOURCE_DATE:={build.UHTTPD_SOURCE_DATE}\n"
                 f"PKG_SOURCE_VERSION:={build.UHTTPD_SOURCE_VERSION}\n")
             build.check_package_backports(tree)
-            (patches / build.DNSMASQ_PATCHES[0]).unlink()
+            first = patches / f"005-{build.DNSMASQ_PATCHES[0]}"
+            first.unlink()
             with self.assertRaisesRegex(SystemExit, "host-load backport patch missing"):
                 build.check_package_backports(tree)
-            (patches / build.DNSMASQ_PATCHES[0]).write_text(
+            first.write_text(
                 "--- a/src/cache.c\n+++ b/src/cache.c\n-store_name\n+store_name_fixed\n")
             (tree / "package/network/services/uhttpd/Makefile").write_text("PKG_RELEASE:=1\n")
             with self.assertRaisesRegex(SystemExit, "uhttpd request-slot update missing"):

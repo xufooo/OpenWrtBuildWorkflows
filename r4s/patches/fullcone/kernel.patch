@@ -696,7 +696,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  unsigned int
  nf_nat_masquerade_ipv4(struct sk_buff *skb, unsigned int hooknum,
  		       const struct nf_nat_range2 *range,
-@@ -61,6 +564,43 @@
+@@ -61,4 +564,41 @@
  	if (nat)
  		nat->masq_index = out->ifindex;
  
@@ -738,9 +738,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +               }
 +
  	/* Transfer from original range. */
- 	memset(&newrange.min_addr, 0, sizeof(newrange.min_addr));
- 	memset(&newrange.max_addr, 0, sizeof(newrange.max_addr));
-@@ -259,6 +799,45 @@
+@@ -259,7 +799,46 @@
  	if (nat)
  		nat->masq_index = out->ifindex;
  
@@ -783,6 +781,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +               }
 +#endif
 +
+ 	memset(&newrange, 0, sizeof(newrange));
  	newrange.flags		= range->flags | NF_NAT_RANGE_MAP_IPS;
  	newrange.min_addr.in6	= src;
  	newrange.max_addr.in6	= src;
