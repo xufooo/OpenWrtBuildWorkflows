@@ -24,6 +24,15 @@ Clock and network driver selections remain upstream defaults. User-space C/C++
 packages use -O2 instead of -Os, retaining the generic AArch64 CPU selection;
 this does not change Go optimization, kernel flags or promise a throughput gain.
 
+The manual `rk3399-o3` workflow profile instead uses
+`-O3 -pipe -mcpu=generic -mtune=cortex-a72.cortex-a53` for packages that honor
+the target C/C++ flags. It tunes scheduling without enabling extra ISA
+extensions, and does not change kernel compilation, Go flags or router
+settings. Automatic push builds remain `baseline`. The build profile and
+flags are recorded in the artifact provenance. Compare CPU use, image size
+and service behavior against a baseline from the same source revision; a
+firmware build alone is not evidence of a throughput gain.
+
 FullCone permits unsolicited UDP traffic to existing mapped endpoints. Review
 service listening addresses and inbound policy before enabling it. Patch and
 image checks are not a live NAT or security certification.

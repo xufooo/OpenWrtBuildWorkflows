@@ -352,6 +352,8 @@ class BuildTests(unittest.TestCase):
             provenance = json.loads((output / "build-provenance.json").read_text())
             self.assertEqual(provenance["schema"], "r4s-build-provenance/1")
             self.assertEqual(provenance["device"], build.DEVICE_SUPPORTED)
+            self.assertEqual(provenance["build_profile"], {
+                "name": "baseline", "target_optimization": build.TARGET_PROFILES["baseline"]})
             self.assertEqual(provenance["kernel_package"], kernel)
             self.assertEqual(provenance["openwrt"]["commit"], build.LOCK["openwrt"]["commit"])
             self.assertEqual(provenance["image"]["name"],
@@ -433,6 +435,24 @@ class BuildTests(unittest.TestCase):
             tree = Path(temp)
             self.make_config(tree)
             build.check_config(tree)
+
+    def test_rk3399_o3_changes_only_the_target_optimization_line(self):
+        baseline = build.configured_seed("baseline")
+        tuned = build.configured_seed("rk3399-o3")
+        self.assertEqual(baseline, (build.HERE / "config.seed").read_text())
+        self.assertEqual(tuned.replace(build.target_option("rk3399-o3"),
+                                       build.target_option("baseline")), baseline)
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            self.make_config(tree)
+            config = tree / ".config"
+            config.write_text(config.read_text().replace(build.target_option("baseline"),
+                                                          build.target_option("rk3399-o3")))
+            build.check_config(tree, "rk3399-o3")
+            with self.assertRaisesRegex(SystemExit, "target C/C\\+\\+ flags for baseline"):
+                build.check_config(tree)
+        with self.assertRaisesRegex(SystemExit, "Unknown R4S build profile"):
+            build.configured_seed("native")
 
     def test_additional_patches_are_valid_diffs(self):
         for path in (build.HERE / "patches").glob("*.patch"):

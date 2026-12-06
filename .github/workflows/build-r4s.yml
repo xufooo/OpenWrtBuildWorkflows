@@ -2,6 +2,12 @@ name: Build R4S OpenWrt
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Target C/C++ optimization profile
+        type: choice
+        default: baseline
+        options: [baseline, rk3399-o3]
   push:
     branches: [r4s-build]
     paths:
@@ -12,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: r4s-${{ github.ref }}
+  group: r4s-${{ github.ref }}${{ inputs.profile == 'rk3399-o3' && '-rk3399-o3' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -22,6 +28,7 @@ jobs:
     env:
       TZ: Asia/Shanghai
       GOMAXPROCS: '2'
+      R4S_BUILD_PROFILE: ${{ inputs.profile || 'baseline' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
@@ -74,7 +81,7 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: r4s-openwrt-25.12-maintenance-${{ github.run_number }}
+          name: r4s-openwrt-25.12-maintenance-${{ env.R4S_BUILD_PROFILE }}-${{ github.run_number }}
           path: r4s-output/
           if-no-files-found: error
           retention-days: 30

@@ -16,6 +16,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LOCK = json.loads((HERE / "sources.lock.json").read_text())
 NET_TUNE = HERE / "packages/r4s-net-tune"
+TARGET_PROFILES = {
+    "baseline": "-O2 -pipe -mcpu=generic",
+    "rk3399-o3": "-O3 -pipe -mcpu=generic -mtune=cortex-a72.cortex-a53",
+}
 NET_TUNE_SCRIPTS = (
     "etc/init.d/r4s-net-tune",
     "usr/libexec/r4s-net-tune", "etc/hotplug.d/net/90-r4s-net-tune",
@@ -258,7 +262,22 @@ def prepare_integrations(tree):
                  "\t\to.default = '0';\n\t\to.rmempty = false;\n\n" + anchor)
 
 
-def prepare(tree):
+def target_option(profile):
+    if profile not in TARGET_PROFILES:
+        raise SystemExit(f"Unknown R4S build profile: {profile}")
+    return f'CONFIG_TARGET_OPTIMIZATION="{TARGET_PROFILES[profile]}"'
+
+
+def configured_seed(profile):
+    seed = (HERE / "config.seed").read_text()
+    option = target_option("baseline") + "\n"
+    if seed.count(option) != 1:
+        raise SystemExit("R4S seed lost its baseline optimization flags")
+    return seed.replace(option, target_option(profile) + "\n")
+
+
+def prepare(tree, profile="baseline"):
+    seed = configured_seed(profile)
     checkout(LOCK["openwrt"], tree)
     check_package_backports(tree)
     feeds = locked_feeds((tree / "feeds.conf.default").read_text())
@@ -304,7 +323,7 @@ def prepare(tree):
             link = tree / "package" / "feeds" / feed / recipe.parent.name
             if link.is_symlink():
                 link.unlink()
-    shutil.copyfile(HERE / "config.seed", tree / ".config")
+    (tree / ".config").write_text(seed)
     shutil.copyfile(HERE / "sources.lock.json", tree / "sources.lock.buildinfo")
     revisions = {}
     for name, expected in LOCK["official_feeds"].items():
@@ -334,7 +353,7 @@ def locked_feeds(source):
     return "\n".join(lines) + "\n"
 
 
-def check_config(tree):
+def check_config(tree, profile="baseline"):
     config = set((tree / ".config").read_text().splitlines())
     missing = [name for name in REQUIRED if f"CONFIG_PACKAGE_{name}=y" not in config]
     for option in (
@@ -344,8 +363,8 @@ def check_config(tree):
     ):
         if f"CONFIG_{option}=y" not in config:
             missing.append(option)
-    if 'CONFIG_TARGET_OPTIMIZATION="-O2 -pipe -mcpu=generic"' not in config:
-        missing.append("O2 with unchanged generic AArch64 ISA")
+    if target_option(profile) not in config:
+        missing.append(f"target C/C++ flags for {profile}")
     forbidden = [line for line in config if re.match(
         r"CONFIG_PACKAGE_(dockerd|luci-app-dockerman|luci-app-openclash|luci-app-homeproxy|luci-app-ssr-plus|r4s-accel)=y$", line)]
     if missing or forbidden:
@@ -674,7 +693,7 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def write_provenance(image, kernel, output):
+def write_provenance(image, kernel, output, profile="baseline"):
     def environment(name):
         return os.environ.get(name) or "unknown"
 
@@ -700,6 +719,7 @@ def write_provenance(image, kernel, output):
         "openwrt": {"commit": LOCK["openwrt"]["commit"]},
         "device": DEVICE_SUPPORTED,
         "kernel_package": kernel,
+        "build_profile": {"name": profile, "target_optimization": TARGET_PROFILES[profile]},
         "image": {
             "name": image.name,
             "bytes": image.stat().st_size,
@@ -712,8 +732,8 @@ def write_provenance(image, kernel, output):
         json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def collect(tree, output):
-    check_config(tree)
+def collect(tree, output, profile="baseline"):
+    check_config(tree, profile)
     target = tree / "bin" / "targets" / "rockchip" / "armv8"
     images = list(target.glob("*friendlyarm_nanopi-r4s-squashfs-sysupgrade.img.gz"))
     if len(images) != 1:
@@ -752,7 +772,7 @@ def collect(tree, output):
         shutil.copy2(tree / "public-key.pem", output / "public-key.pem")
     run("tar", "--zstd", "-cf", str(output / "r4s-apk-packages.tar.zst"),
         "-C", str(tree / "bin"), "packages", "targets/rockchip/armv8/packages")
-    write_provenance(images[0], _manifest_versions(manifest)["kernel"], output)
+    write_provenance(images[0], _manifest_versions(manifest)["kernel"], output, profile)
     sums = []
     for file in sorted(output.iterdir()):
         if file.is_file() and file.name != "SHA256SUMS":
@@ -766,13 +786,14 @@ def collect(tree, output):
 if __name__ == "__main__":
     command = sys.argv[1]
     tree = Path(sys.argv[2]).resolve()
+    profile = os.environ.get("R4S_BUILD_PROFILE", "baseline")
     if command == "prepare":
-        prepare(tree)
+        prepare(tree, profile)
     elif command == "check-config":
-        check_config(tree)
+        check_config(tree, profile)
     elif command == "check-prepared":
         check_prepared(tree)
     elif command == "collect":
-        collect(tree, Path(sys.argv[3]).resolve())
+        collect(tree, Path(sys.argv[3]).resolve(), profile)
     else:
         raise SystemExit(f"Unknown command: {command}")
