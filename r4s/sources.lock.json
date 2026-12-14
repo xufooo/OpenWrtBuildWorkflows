@@ -57,7 +57,9 @@
     },
     "mosdns": {
       "url": "https://github.com/sbwml/luci-app-mosdns.git",
-      "commit": "bd40245303cd0ba56804d49eed5dbc4be2a082ca"
+      "commit": "bd40245303cd0ba56804d49eed5dbc4be2a082ca",
+      "core_commit": "dbdd91ab8ac8b079b6a3ca1a48d99e970d17111b",
+      "core_version": "5.3.4-r15"
     },
     "lucky": {
       "url": "https://github.com/gdy666/luci-app-lucky.git",

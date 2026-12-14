@@ -142,6 +142,8 @@ class BuildTests(unittest.TestCase):
             def run(*args, cwd=None, **kwargs):
                 if args == ("git", "rev-parse", "HEAD"):
                     return build.LOCK["official_feeds"][cwd.name] + "\n"
+                if args == ("git", "rev-parse", "FETCH_HEAD"):
+                    return build.LOCK["extras"]["mosdns"]["core_commit"] + "\n"
 
             with (patch.object(build, "checkout", side_effect=checkout),
                   patch.object(build, "run", side_effect=run)):
@@ -160,6 +162,34 @@ class BuildTests(unittest.TestCase):
             self.assertFalse((tree / "files").exists())
             self.assertIn("PKG_BUILD_DEPENDS:=golang1.27/host", (extras / "passwall_packages/xray-core/Makefile").read_text())
             build.check_fullcone(tree)
+
+    def test_mosdns_core_checks_pin_and_only_restores_daemon_path(self):
+        feed = Path("mosdns")
+        revision = build.LOCK["extras"]["mosdns"]["core_commit"]
+        with patch.object(build, "run", return_value=revision + "\n") as run:
+            build.prepare_mosdns_core(feed)
+            self.assertEqual(len(run.call_args_list), 3)
+            run.assert_called_with("git", "restore", f"--source={revision}", "--worktree",
+                                   "--", "mosdns", cwd=feed)
+        with patch.object(build, "run", return_value="wrong\n") as run:
+            with self.assertRaisesRegex(SystemExit, "upstream revision mismatch"):
+                build.prepare_mosdns_core(feed)
+            self.assertEqual(run.call_count, 2)
+
+    def test_mosdns_artifact_rejects_wrong_version_and_duplicate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            version = build.LOCK["extras"]["mosdns"]["core_version"]
+            apk = tree / f"bin/packages/aarch64_generic/base/mosdns-{version}.apk"
+            apk.parent.mkdir(parents=True)
+            apk.touch()
+            manifest = f"mosdns - {version}\n"
+            self.assertEqual(build.mosdns_apk(tree, manifest), apk)
+            with self.assertRaisesRegex(SystemExit, "manifest"):
+                build.mosdns_apk(tree, "mosdns - 5.3.4-r14\n")
+            (apk.parent / "mosdns-5.3.4-r14.apk").touch()
+            with self.assertRaisesRegex(SystemExit, "exactly one"):
+                build.mosdns_apk(tree, manifest)
 
     def feed_declarations(self):
         return "".join(f"src-git {name} https://example.org/{name}.git;openwrt-25.12\n"
@@ -314,6 +344,11 @@ class BuildTests(unittest.TestCase):
             manifest += "".join(f"\n{name} - 6.12.112-r{release}" for name in build.KERNEL_MODULES)
             manifest += f"\nkernel - {kernel}\n"
             manifest += "dnsmasq-full - 2.93-r2\nuhttpd - 2026.11.05~93b05e0b-r1\n"
+            version = build.LOCK["extras"]["mosdns"]["core_version"]
+            manifest += f"mosdns - {version}\n"
+            dns_apk = tree / f"bin/packages/aarch64_generic/base/mosdns-{version}.apk"
+            dns_apk.parent.mkdir(parents=True)
+            dns_apk.write_bytes(b"mosdns fixture")
             (target / "openwrt-friendlyarm_nanopi-r4s.manifest").write_text(manifest)
             dnsmasq = tree / "package/network/services/dnsmasq"
             (dnsmasq / "patches").mkdir(parents=True)
@@ -358,6 +393,8 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(provenance["openwrt"]["commit"], build.LOCK["openwrt"]["commit"])
             self.assertEqual(provenance["image"]["name"],
                              "openwrt-friendlyarm_nanopi-r4s-squashfs-sysupgrade.img.gz")
+            self.assertEqual((output / dns_apk.name).read_bytes(), b"mosdns fixture")
+            self.assertIn(dns_apk.name, (output / "SHA256SUMS").read_text())
             self.assertIn("build-provenance.json", (output / "SHA256SUMS").read_text())
 
     def test_collect_rejects_kernel_from_another_build(self):

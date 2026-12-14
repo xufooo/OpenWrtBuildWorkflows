@@ -41,6 +41,11 @@ Extra applications use their publicly maintained OpenWrt package definitions:
 PassWall's feeds, sbwml's MosDNS/LuCI feed, Lucky's official feed and Argon.
 Lucky's upstream recipe uses its author's official release binary. MosDNS
 uses its feed's normal public patch set, not a private firmware binary.
+The MosDNS daemon alone is updated to 5.3.4-r15; LuCI MosDNS, geo2txt and
+other feeds retain their pins. The build imports no router DNS settings.
+The workflow artifact has a standalone MosDNS APK beside the full firmware
+and package archive. Its signing key is from that run; an existing router
+may not trust it automatically. No artifact is deployed by the workflow.
 
 Pushes to r4s-build start GitHub Actions. Later runs may be
 started manually. Builds do not cancel other running builds.

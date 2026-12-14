@@ -276,6 +276,15 @@ def configured_seed(profile):
     return seed.replace(option, target_option(profile) + "\n")
 
 
+def prepare_mosdns_core(feed):
+    """Update only the daemon, retaining the feed's LuCI app and geo2txt."""
+    commit = LOCK["extras"]["mosdns"]["core_commit"]
+    run("git", "fetch", "--depth=1", "origin", commit, cwd=feed)
+    if run("git", "rev-parse", "FETCH_HEAD", cwd=feed, capture=True).strip() != commit:
+        raise SystemExit("MosDNS core upstream revision mismatch")
+    run("git", "restore", f"--source={commit}", "--worktree", "--", "mosdns", cwd=feed)
+
+
 def prepare(tree, profile="baseline"):
     seed = configured_seed(profile)
     checkout(LOCK["openwrt"], tree)
@@ -293,6 +302,7 @@ def prepare(tree, profile="baseline"):
         # luci.mk derives the package name from the recipe directory name.
         directory = "luci-theme-argon" if name == "argon" else name
         checkout(spec, extras / directory)
+    prepare_mosdns_core(extras / "mosdns")
     prepare_integrations(tree)
     prepare_net_tune(tree)
     # Xray 26.10.21 requires Go 1.27; select the pinned official host variant.
@@ -633,6 +643,18 @@ def check_service_versions(tree, manifest):
         raise SystemExit(f"uhttpd is {versions.get('uhttpd')}, expected {expected_uhttpd}")
 
 
+def mosdns_apk(tree, manifest):
+    version = LOCK["extras"]["mosdns"]["core_version"]
+    if _manifest_versions(manifest).get("mosdns") != version:
+        raise SystemExit(f"Firmware manifest does not contain the pinned MosDNS {version}")
+    packages = list((tree / "bin/packages").glob("*/*/mosdns-*.apk"))
+    if len(packages) != 1 or packages[0].name != f"mosdns-{version}.apk":
+        raise SystemExit(f"Expected exactly one pinned MosDNS {version} APK")
+    if not packages[0].parents[1].name.startswith("aarch64_"):
+        raise SystemExit("MosDNS APK is not from an AArch64 build")
+    return packages[0]
+
+
 def _built_kernel(tree):
     """Return (version, vermagic) of the kernel this tree actually built.
 
@@ -748,12 +770,14 @@ def collect(tree, output, profile="baseline"):
         raise SystemExit("Firmware manifest lacks the isolated FullCone kernel package release")
     check_service_versions(tree, manifest)
     check_kernel_modules(tree, manifest)
+    dns_apk = mosdns_apk(tree, manifest)
     missing = set(REQUIRED) - packages
     if missing:
         raise SystemExit(f"Required packages missing from image manifest: {sorted(missing)}")
     if "r4s-accel" in packages:
         raise SystemExit("Retired selective acceleration package remains in image manifest")
     output.mkdir(parents=True)
+    shutil.copy2(dns_apk, output / dns_apk.name)
     for file in target.iterdir():
         if file.is_file():
             name = "openwrt-sha256sums" if file.name == "sha256sums" else file.name
