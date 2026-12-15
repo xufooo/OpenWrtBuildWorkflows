@@ -1,9 +1,24 @@
 {
   "openwrt": {
     "url": "https://github.com/openwrt/openwrt.git",
-    "commit": "0b9f10475c43c028269beb45a7f6597b0656ba9e",
+    "commit": "efb7da7b6ce701bfc4230a4bf576e9fa060925cc",
     "version": "25.12-SNAPSHOT",
-    "kernel_version": "6.12.120"
+    "kernel_version": "6.12.121"
+  },
+  "stmmac_backport": {
+    "openwrt_commit": "efb7da7b6ce701bfc4230a4bf576e9fa060925cc",
+    "from_kernel": "6.12.121",
+    "to_kernel": "6.12.122",
+    "upstream_delta": "https://cdn.kernel.org/pub/linux/kernel/v6.x/incr/patch-6.12.121-122.xz",
+    "upstream_delta_sha256": "7c0fba621d38e58696078d1c28cdb123dbf10f2bb05227190d3ee4ea2584cc84",
+    "patch_sha256": "e400fd44a36835d5e9e702017d424018c40f2b23531481e6d4c7691825928464",
+    "result_sha256": {
+      "dwmac1000.h": "77044cd5cb0ec193a90cf716ea4a2ff1444c8ff389b603d9431f269655fc9409",
+      "dwmac1000_dma.c": "02eeaac1a08b365aca333c229ac4f081fba5764dc5301a734a3f829df9640dc1",
+      "stmmac.h": "ed5f3d14d6514d26fb7361c0feb771e21b82d1c14e594f90e39057f67a2c8d2f",
+      "stmmac_main.c": "1b30e8e2b55a4bfd46f1f2613479fa0bd3e103ea88e27f968637408ca54c7cbe",
+      "stmmac_xdp.h": "2b97824f013d887ed7c1379d3c5e8f84452cd3c7ff6d557037b9b84955cdb0b2"
+    }
   },
   "official_feeds": {
     "packages": "d4218171e53a4b3d67fd6f54e8083ac35dcc75b4",

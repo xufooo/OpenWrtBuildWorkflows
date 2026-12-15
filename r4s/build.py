@@ -56,6 +56,19 @@ DNSMASQ_PATCHES = (
     "fix-severe-SIGHUP-reload-slowdown.patch",
     "tune-store_name-fix-in-47864f3.patch",
 )
+DNSMASQ_VERSION = "2.93-r5"
+OPENSSL_VERSION = "3.5.10-r1"
+SQM_VERSION = "1.7.2-r2"
+STMMAC_PATCH = HERE / "patches/stmmac-6.12.122.patch"
+STMMAC_DESTINATION = "target/linux/rockchip/patches-6.12/990-r4s-stmmac-stable.patch"
+ROCKCHIP_CONFIG = "target/linux/rockchip/armv8/config-6.12"
+CPU_COOLING = "CONFIG_CPU_FREQ_THERMAL=y"
+KERNEL_DRIVER_CONFIG = (
+    CPU_COOLING, "CONFIG_CPU_THERMAL=y", "CONFIG_THERMAL=y", "CONFIG_THERMAL_OF=y",
+    "CONFIG_ROCKCHIP_THERMAL=y", "CONFIG_CPU_FREQ=y", "CONFIG_CPUFREQ_DT=y",
+    "CONFIG_STMMAC_ETH=y", "CONFIG_DWMAC_ROCKCHIP=y",
+)
+SDK_PROFILE = "rk3399-o3"
 KERNEL_MODULES = (
     "kmod-ifb", "kmod-nf-nat", "kmod-nft-nat", "kmod-nft-offload",
     "kmod-r8169", "kmod-sched-cake", "kmod-tcp-bbr",
@@ -156,7 +169,7 @@ def check_sqm_defaults(config):
 
 
 def check_package_backports(tree):
-    """Require the backported dnsmasq fix and uhttpd update in the prepared tree."""
+    """Require pinned maintenance versions and the dnsmasq/uhttpd integrations."""
     dnsmasq = tree / "package/network/services/dnsmasq"
     for name in DNSMASQ_PATCHES:
         patches = list((dnsmasq / "patches").glob(f"[0-9][0-9][0-9]-{name}"))
@@ -165,9 +178,15 @@ def check_package_backports(tree):
         body = patches[0].read_text()
         if "store_name" not in body or "+++ b/" not in body:
             raise SystemExit(f"dnsmasq host-load backport patch is not the store_name fix: {name}")
-    recipe = (dnsmasq / "Makefile").read_text()
-    if not re.search(r"^PKG_RELEASE:=([2-9]|[1-9]\d+)$", recipe, re.M):
-        raise SystemExit("dnsmasq release bump from the host-load backport is missing")
+    recipe = set((dnsmasq / "Makefile").read_text().splitlines())
+    if not {"PKG_UPSTREAM_VERSION:=2.93", "PKG_RELEASE:=5"} <= recipe:
+        raise SystemExit(f"Pinned dnsmasq {DNSMASQ_VERSION} recipe missing")
+    for number in range(16, 28):
+        if len(list((dnsmasq / "patches").glob(f"{number:03}-*.patch"))) != 1:
+            raise SystemExit(f"Pinned dnsmasq security series missing or ambiguous: {number:03}")
+    openssl = (tree / "package/libs/openssl/Makefile").read_text().splitlines()
+    if not {"PKG_VERSION:=3.5.10", "PKG_RELEASE:=1"} <= set(openssl):
+        raise SystemExit(f"Pinned OpenSSL {OPENSSL_VERSION} recipe missing")
     uhttpd = (tree / "package/network/services/uhttpd/Makefile").read_text()
     for token in (f"PKG_SOURCE_DATE:={UHTTPD_SOURCE_DATE}",
                   f"PKG_SOURCE_VERSION:={UHTTPD_SOURCE_VERSION}"):
@@ -183,6 +202,7 @@ def check_prepared(tree):
     if len(kernels) != 1 or "void nf_nat_fullcone_helpers_register(void)" not in kernels[0].read_text():
         raise SystemExit("Prepared kernel lacks BCM FullCone support")
     check_prepared_data_path(kernels[0].parents[2])
+    check_stmmac_sources(kernels[0].parents[2])
     if len(firewalls) != 1 or "function nft_try_brcmfullcone" not in firewalls[0].read_text():
         raise SystemExit("Prepared firewall4 lacks BCM FullCone support")
     check_fullcone_defaults((firewalls[0].parents[3] / "etc/config/firewall").read_text())
@@ -199,7 +219,7 @@ def check_prepared(tree):
         (tree / "package/r4s-extras/passwall/luci-app-passwall/root/usr/share/passwall/nftables.sh").read_text(),
         sqm[0].read_text(),
     )
-    print("Prepared FullCone, PCIe and native forwarding sources passed (not a runtime network test)")
+    print("Prepared stmmac, FullCone, PCIe and native forwarding sources passed (not a runtime network test)")
 
 
 def check_prepared_data_path(kernel):
@@ -220,6 +240,31 @@ def replace_once(path, before, after):
     if text.count(before) != 1:
         raise SystemExit(f"Pinned source changed; review integration: {path}")
     path.write_text(text.replace(before, after))
+
+
+def prepare_rockchip(tree):
+    spec = LOCK["stmmac_backport"]
+    source = LOCK["openwrt"]
+    if (source["commit"], source["kernel_version"]) != (spec["openwrt_commit"], spec["from_kernel"]):
+        raise SystemExit("stmmac backport is specific to the pinned 6.12.121 base; review before upgrading")
+    destination = tree / STMMAC_DESTINATION
+    if destination.exists():
+        raise SystemExit(f"Refusing to overwrite {destination}")
+    if _sha256(STMMAC_PATCH) != spec["patch_sha256"]:
+        raise SystemExit("stmmac stable backport checksum mismatch")
+    config = tree / ROCKCHIP_CONFIG
+    if re.search(r"\bCONFIG_CPU_FREQ_THERMAL\b", config.read_text()):
+        raise SystemExit("Rockchip cpufreq thermal setting already present; review the source")
+    replace_once(config, "CONFIG_CPU_THERMAL=y\n", CPU_COOLING + "\nCONFIG_CPU_THERMAL=y\n")
+    shutil.copyfile(STMMAC_PATCH, destination)
+
+
+def check_stmmac_sources(kernel):
+    directory = kernel / "drivers/net/ethernet/stmicro/stmmac"
+    for name, expected in LOCK["stmmac_backport"]["result_sha256"].items():
+        file = directory / name
+        if not file.is_file() or _sha256(file) != expected:
+            raise SystemExit(f"Prepared stmmac source is not the exact stable result: {name}")
 
 
 def prepare_net_tune(tree):
@@ -293,7 +338,8 @@ def configured_seed(profile):
     option = target_option("baseline") + "\n"
     if seed.count(option) != 1:
         raise SystemExit("R4S seed lost its baseline optimization flags")
-    return seed.replace(option, target_option(profile) + "\n")
+    seed = seed.replace(option, target_option(profile) + "\n")
+    return seed + "CONFIG_SDK=y\n" if profile == SDK_PROFILE else seed
 
 
 def prepare_mosdns_core(feed):
@@ -309,6 +355,7 @@ def prepare(tree, profile="baseline"):
     seed = configured_seed(profile)
     checkout(LOCK["openwrt"], tree)
     check_package_backports(tree)
+    prepare_rockchip(tree)
     feeds = locked_feeds((tree / "feeds.conf.default").read_text())
     (tree / "feeds.conf").write_text(feeds)
     for name, commit in LOCK["official_feeds"].items():
@@ -396,6 +443,8 @@ def check_config(tree, profile="baseline"):
             missing.append(option)
     if target_option(profile) not in config:
         missing.append(f"target C/C++ flags for {profile}")
+    if profile == SDK_PROFILE and "CONFIG_SDK=y" not in config:
+        missing.append("SDK for the rk3399-o3 build")
     forbidden = [line for line in config if re.match(
         r"CONFIG_PACKAGE_(dockerd|luci-app-dockerman|luci-app-openclash|luci-app-homeproxy|luci-app-ssr-plus|r4s-accel)=y$", line)]
     if missing or forbidden:
@@ -404,6 +453,10 @@ def check_config(tree, profile="baseline"):
         raise SystemExit("Unexpected files overlay: no personal configuration may enter this build")
     check_fullcone(tree)
     check_net_tune(tree)
+    if _sha256(tree / STMMAC_DESTINATION) != LOCK["stmmac_backport"]["patch_sha256"]:
+        raise SystemExit("Prepared stmmac patch missing or changed")
+    if CPU_COOLING not in (tree / ROCKCHIP_CONFIG).read_text().splitlines():
+        raise SystemExit("Missing Rockchip cpufreq thermal configuration")
     for name, relative in (
         ("pcie-reset.patch", "target/linux/rockchip/patches-6.12/402-1-r4s-pcie-reset.patch"),
         ("pppoe-gro-gso-fixes.patch",
@@ -645,14 +698,10 @@ def _manifest_versions(manifest):
 def check_service_versions(tree, manifest):
     """Require the manifest versions to match the prepared service recipes."""
     versions = _manifest_versions(manifest)
-    dnsmasq = (tree / "package/network/services/dnsmasq/Makefile").read_text()
-    upstream = re.search(r"^PKG_UPSTREAM_VERSION:=(\S+)$", dnsmasq, re.M)
-    release = re.search(r"^PKG_RELEASE:=(\d+)$", dnsmasq, re.M)
-    if not upstream or not release:
-        raise SystemExit("dnsmasq recipe lost its version fields")
-    expected = f"{upstream.group(1)}-r{release.group(1)}"
-    if versions.get("dnsmasq-full") != expected:
-        raise SystemExit(f"dnsmasq-full is {versions.get('dnsmasq-full')}, expected {expected}")
+    for package, expected in (("dnsmasq-full", DNSMASQ_VERSION),
+                              ("libopenssl3", OPENSSL_VERSION), ("sqm-scripts", SQM_VERSION)):
+        if versions.get(package) != expected:
+            raise SystemExit(f"{package} is {versions.get(package)}, expected {expected}")
     uhttpd = (tree / "package/network/services/uhttpd/Makefile").read_text()
     uhttpd_release = re.search(r"^PKG_RELEASE:=(\d+)$", uhttpd, re.M)
     if not uhttpd_release:
@@ -677,7 +726,7 @@ def mosdns_apk(tree, manifest):
 
 
 def _built_kernel(tree):
-    """Return (version, vermagic) of the kernel this tree actually built.
+    """Return (version, vermagic, directory) of the kernel this tree actually built.
 
     include/kernel.mk:26 replaces LINUX_VERMAGIC with a literal placeholder
     whenever DUMP=1, so tmp/.packageinfo cannot carry the real pin. The
@@ -694,7 +743,9 @@ def _built_kernel(tree):
     version = stamp.parent.name.removeprefix("linux-")
     if not re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", version) or not vermagic:
         raise SystemExit(f"Unusable kernel build identity: {stamp.parent.name} {vermagic!r}")
-    return version, vermagic
+    if version != LOCK["openwrt"]["kernel_version"]:
+        raise SystemExit(f"Unexpected compiled kernel: {version} (expected {LOCK['openwrt']['kernel_version']})")
+    return version, vermagic, stamp.parent
 
 
 def check_kernel_modules(tree, manifest):
@@ -709,7 +760,11 @@ def check_kernel_modules(tree, manifest):
     kernel = versions.get("kernel")
     if not kernel:
         raise SystemExit("Firmware manifest lacks the kernel package")
-    version, vermagic = _built_kernel(tree)
+    version, vermagic, directory = _built_kernel(tree)
+    config = set((directory / ".config").read_text().splitlines())
+    missing = set(KERNEL_DRIVER_CONFIG) - config
+    if missing:
+        raise SystemExit(f"Compiled kernel lost driver/cooling options: {sorted(missing)}")
     release = LOCK["fullcone"]["kernel_release"]
     expected = f"{version}~{vermagic}-r{release}"
     if kernel != expected:
@@ -775,6 +830,19 @@ def write_provenance(image, kernel, output, profile="baseline"):
         json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
+def check_sdk(target):
+    archives = list(target.glob("openwrt-sdk-*rockchip-armv8*.tar.zst"))
+    if len(archives) != 1 or not archives[0].stat().st_size:
+        raise SystemExit("Expected one non-empty matching rockchip/armv8 SDK archive")
+    members = run("tar", "--zstd", "-tf", str(archives[0]), capture=True).splitlines()
+    paths = {name.rstrip("/").partition("/")[2] for name in members}
+    if not {"Config-build.in", "include/kernel.mk"} <= paths:
+        raise SystemExit("Incomplete rockchip/armv8 SDK archive")
+    private_keys = {"private-key.pem", "key-build", "key-build.ucert"}
+    if any(path.rsplit("/", 1)[-1] in private_keys for path in paths):
+        raise SystemExit("SDK archive contains signing material that must not be published")
+
+
 def collect(tree, output, profile="baseline"):
     check_config(tree, profile)
     target = tree / "bin" / "targets" / "rockchip" / "armv8"
@@ -797,6 +865,8 @@ def collect(tree, output, profile="baseline"):
         raise SystemExit(f"Required packages missing from image manifest: {sorted(missing)}")
     if "r4s-accel" in packages:
         raise SystemExit("Retired selective acceleration package remains in image manifest")
+    if profile == SDK_PROFILE:
+        check_sdk(target)
     output.mkdir(parents=True)
     shutil.copy2(dns_apk, output / dns_apk.name)
     for file in target.iterdir():

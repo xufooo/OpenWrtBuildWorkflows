@@ -127,6 +127,10 @@ class BuildTests(unittest.TestCase):
         target = tree / "target/linux/rockchip/Makefile"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("KERNEL_PATCHVER:=6.12\n")
+        config = tree / build.ROCKCHIP_CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("CONFIG_CPU_THERMAL=y\n")
+        (tree / build.STMMAC_DESTINATION).parent.mkdir(parents=True, exist_ok=True)
         ui = tree / "feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js"
         ui.parent.mkdir(parents=True, exist_ok=True)
         ui.write_text('var option = "fullcone4";\n')
@@ -234,7 +238,12 @@ class BuildTests(unittest.TestCase):
         for i, name in enumerate(build.DNSMASQ_PATCHES, 5):
             (dnsmasq / "patches" / f"{i:03}-{name}").write_text(
                 "--- a/src/cache.c\n+++ b/src/cache.c\n-store_name\n+store_name_fixed\n")
-        (dnsmasq / "Makefile").write_text("PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=2\n")
+        (dnsmasq / "Makefile").write_text("PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=5\n")
+        for number in range(16, 28):
+            (dnsmasq / "patches" / f"{number:03}-fix.patch").touch()
+        openssl = tree / "package/libs/openssl/Makefile"
+        openssl.parent.mkdir(parents=True, exist_ok=True)
+        openssl.write_text("PKG_VERSION:=3.5.10\nPKG_RELEASE:=1\n")
         uhttpd = tree / "package/network/services/uhttpd"
         uhttpd.mkdir(parents=True, exist_ok=True)
         (uhttpd / "Makefile").write_text(
@@ -255,6 +264,7 @@ class BuildTests(unittest.TestCase):
         with patch.object(build, "run"):
             build.prepare_fullcone(tree)
         self.integration_fixture(tree)
+        build.prepare_rockchip(tree)
         build.prepare_integrations(tree)
         build.prepare_net_tune(tree)
 
@@ -314,15 +324,34 @@ class BuildTests(unittest.TestCase):
             sqm = tree / "build_dir/target-aarch64/sqm-scripts-2026/platform/openwrt/sqm-init"
             sqm.parent.mkdir(parents=True)
             sqm.write_text("stock sqm init\n")
-            build.check_prepared(tree)
+            directory = kernel.parents[2] / "drivers/net/ethernet/stmicro/stmmac"
+            directory.mkdir(parents=True)
+            checksums = {}
+            for name in build.LOCK["stmmac_backport"]["result_sha256"]:
+                (directory / name).write_text(name)
+                checksums[name] = hashlib.sha256(name.encode()).hexdigest()
+            with patch.dict(build.LOCK["stmmac_backport"], result_sha256=checksums):
+                build.check_prepared(tree)
+                (directory / name).write_text("wrong stable result")
+                with self.assertRaisesRegex(SystemExit, "Prepared stmmac source"):
+                    build.check_prepared(tree)
+                (directory / name).write_text(name)
             fixed_flow = flow.read_text()
             flow.write_text(fixed_flow.replace("skb_set_transport_header(skb, thoff);\n", ""))
             with self.assertRaisesRegex(SystemExit, "Prepared flowtable"):
                 build.check_prepared(tree)
             flow.write_text(fixed_flow)
             fw4.write_text("stock fw4\n")
-            with self.assertRaisesRegex(SystemExit, "Prepared firewall4"):
-                build.check_prepared(tree)
+            with patch.dict(build.LOCK["stmmac_backport"], result_sha256=checksums):
+                with self.assertRaisesRegex(SystemExit, "Prepared firewall4"):
+                    build.check_prepared(tree)
+
+    def test_stmmac_refuses_to_reapply_on_a_new_base(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for field, value in (("kernel_version", "6.12.122"), ("commit", "other-pinned-source")):
+                with self.subTest(field=field), patch.dict(build.LOCK["openwrt"], {field: value}):
+                    with self.assertRaisesRegex(SystemExit, "pinned 6.12.121 base"):
+                        build.prepare_rockchip(Path(temp))
 
     def test_fullcone_abi_must_not_match_official_release(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -361,12 +390,14 @@ class BuildTests(unittest.TestCase):
             target.mkdir(parents=True)
             (target / "openwrt-friendlyarm_nanopi-r4s-squashfs-sysupgrade.img.gz").touch()
             release = build.LOCK["fullcone"]["kernel_release"]
-            kernel = f"6.12.112~test-r{release}"
+            kernel_version = build.LOCK["openwrt"]["kernel_version"]
+            kernel = f"{kernel_version}~test-r{release}"
             manifest = "\n".join(f"{name} - 1-r1" for name in build.REQUIRED
                                  if name not in build.KERNEL_MODULES)
-            manifest += "".join(f"\n{name} - 6.12.112-r{release}" for name in build.KERNEL_MODULES)
+            manifest += "".join(f"\n{name} - {kernel_version}-r{release}" for name in build.KERNEL_MODULES)
             manifest += f"\nkernel - {kernel}\n"
-            manifest += "dnsmasq-full - 2.93-r2\nuhttpd - 2026.11.05~93b05e0b-r1\n"
+            manifest += "dnsmasq-full - 2.93-r5\nuhttpd - 2026.11.05~93b05e0b-r1\n"
+            manifest += "libopenssl3 - 3.5.10-r1\nsqm-scripts - 1.7.2-r2\n"
             version = build.LOCK["extras"]["mosdns"]["core_version"]
             manifest += f"mosdns - {version}\n"
             dns_apk = tree / f"bin/packages/aarch64_generic/base/mosdns-{version}.apk"
@@ -375,20 +406,21 @@ class BuildTests(unittest.TestCase):
             (target / "openwrt-friendlyarm_nanopi-r4s.manifest").write_text(manifest)
             dnsmasq = tree / "package/network/services/dnsmasq"
             (dnsmasq / "patches").mkdir(parents=True)
-            (dnsmasq / "Makefile").write_text("PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=2\n")
+            (dnsmasq / "Makefile").write_text("PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=5\n")
             uhttpd = tree / "package/network/services/uhttpd"
             uhttpd.mkdir(parents=True)
             (uhttpd / "Makefile").write_text(
                 f"PKG_RELEASE:=1\nPKG_SOURCE_DATE:={build.UHTTPD_SOURCE_DATE}\n"
                 f"PKG_SOURCE_VERSION:={build.UHTTPD_SOURCE_VERSION}\n")
             kernel_dir = tree / ("build_dir/target-aarch64_cortex-a53_musl"
-                                 "/linux-rockchip_armv8/linux-6.12.112")
+                                 f"/linux-rockchip_armv8/linux-{kernel_version}")
             kernel_dir.mkdir(parents=True)
+            (kernel_dir / ".config").write_text("\n".join(build.KERNEL_DRIVER_CONFIG))
             (kernel_dir / ".vermagic").write_text("test\n")
             shipped = target / "packages"
             shipped.mkdir()
             for name in build.KERNEL_MODULES:
-                (shipped / f"{name}-6.12.112-r{release}.apk").touch()
+                (shipped / f"{name}-{kernel_version}-r{release}.apk").touch()
             upstream_sums = b"upstream checksum fixture\n"
             (target / "sha256sums").write_bytes(upstream_sums)
             for name in ("sources.lock.buildinfo", "feeds.revisions.buildinfo", "config.seed.buildinfo"):
@@ -398,6 +430,10 @@ class BuildTests(unittest.TestCase):
             output = Path(temp) / "output"
             with patch.object(build, "verify_image"), patch.object(build, "run") as commands:
                 build.collect(tree, output)
+                config = kernel_dir / ".config"
+                config.write_text(config.read_text().replace(build.CPU_COOLING, "# CONFIG_CPU_FREQ_THERMAL is not set"))
+                with self.assertRaisesRegex(SystemExit, "Compiled kernel lost driver/cooling options"):
+                    build.check_kernel_modules(tree, manifest)
             tar = next(call.args for call in commands.call_args_list if call.args[0] == "tar")
             self.assertIn("targets/rockchip/armv8/packages", tar)
             self.assertTrue((output / "public-key.pem").exists())
@@ -429,27 +465,30 @@ class BuildTests(unittest.TestCase):
             target.mkdir(parents=True)
             (target / "openwrt-friendlyarm_nanopi-r4s-squashfs-sysupgrade.img.gz").touch()
             release = build.LOCK["fullcone"]["kernel_release"]
+            kernel_version = build.LOCK["openwrt"]["kernel_version"]
             manifest = "\n".join(f"{name} - 1-r1" for name in build.REQUIRED
                                  if name not in build.KERNEL_MODULES)
-            manifest += "".join(f"\n{name} - 6.12.112-r{release}" for name in build.KERNEL_MODULES)
-            manifest += f"\nkernel - 6.12.112~other-r{release}\ndnsmasq-full - 2.93-r2"
+            manifest += "".join(f"\n{name} - {kernel_version}-r{release}" for name in build.KERNEL_MODULES)
+            manifest += f"\nkernel - {kernel_version}~other-r{release}\ndnsmasq-full - 2.93-r5"
             manifest += "\nuhttpd - 2026.11.05~93b05e0b-r1\n"
+            manifest += "libopenssl3 - 3.5.10-r1\nsqm-scripts - 1.7.2-r2\n"
             (target / "openwrt-friendlyarm_nanopi-r4s.manifest").write_text(manifest)
             (tree / "package/network/services/dnsmasq/patches").mkdir(parents=True)
             (tree / "package/network/services/dnsmasq/Makefile").write_text(
-                "PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=2\n")
+                "PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=5\n")
             (tree / "package/network/services/uhttpd").mkdir(parents=True)
             (tree / "package/network/services/uhttpd/Makefile").write_text(
                 f"PKG_RELEASE:=1\nPKG_SOURCE_DATE:={build.UHTTPD_SOURCE_DATE}\n"
                 f"PKG_SOURCE_VERSION:={build.UHTTPD_SOURCE_VERSION}\n")
             kernel_dir = tree / ("build_dir/target-aarch64_cortex-a53_musl"
-                                 "/linux-rockchip_armv8/linux-6.12.112")
+                                 f"/linux-rockchip_armv8/linux-{kernel_version}")
             kernel_dir.mkdir(parents=True)
+            (kernel_dir / ".config").write_text("\n".join(build.KERNEL_DRIVER_CONFIG))
             (kernel_dir / ".vermagic").write_text("thisbuild\n")
             shipped = target / "packages"
             shipped.mkdir()
             for name in build.KERNEL_MODULES:
-                (shipped / f"{name}-6.12.112-r{release}.apk").touch()
+                (shipped / f"{name}-{kernel_version}-r{release}.apk").touch()
             with patch.object(build, "verify_image"), patch.object(build, "run"):
                 with self.assertRaisesRegex(SystemExit, "but this tree built"):
                     build.collect(tree, Path(temp) / "output")
@@ -463,29 +502,32 @@ class BuildTests(unittest.TestCase):
             target.mkdir(parents=True)
             (target / "openwrt-friendlyarm_nanopi-r4s-squashfs-sysupgrade.img.gz").touch()
             release = build.LOCK["fullcone"]["kernel_release"]
+            kernel_version = build.LOCK["openwrt"]["kernel_version"]
             manifest = "\n".join(f"{name} - 1-r1" for name in build.REQUIRED
                                  if name not in build.KERNEL_MODULES)
-            manifest += "".join(f"\n{name} - 6.12.112-r{release}" for name in build.KERNEL_MODULES)
-            manifest += f"\nkernel - 6.12.112~test-r{release}\ndnsmasq-full - 2.93-r2"
+            manifest += "".join(f"\n{name} - {kernel_version}-r{release}" for name in build.KERNEL_MODULES)
+            manifest += f"\nkernel - {kernel_version}~test-r{release}\ndnsmasq-full - 2.93-r5"
             manifest += "\nuhttpd - 2026.11.05~93b05e0b-r1\n"
+            manifest += "libopenssl3 - 3.5.10-r1\nsqm-scripts - 1.7.2-r2\n"
             (target / "openwrt-friendlyarm_nanopi-r4s.manifest").write_text(manifest)
             (tree / "package/network/services/dnsmasq/patches").mkdir(parents=True)
             (tree / "package/network/services/dnsmasq/Makefile").write_text(
-                "PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=2\n")
+                "PKG_UPSTREAM_VERSION:=2.93\nPKG_RELEASE:=5\n")
             (tree / "package/network/services/uhttpd").mkdir(parents=True)
             (tree / "package/network/services/uhttpd/Makefile").write_text(
                 f"PKG_RELEASE:=1\nPKG_SOURCE_DATE:={build.UHTTPD_SOURCE_DATE}\n"
                 f"PKG_SOURCE_VERSION:={build.UHTTPD_SOURCE_VERSION}\n")
             kernel_dir = tree / ("build_dir/target-aarch64_cortex-a53_musl"
-                                 "/linux-rockchip_armv8/linux-6.12.112")
+                                 f"/linux-rockchip_armv8/linux-{kernel_version}")
             kernel_dir.mkdir(parents=True)
+            (kernel_dir / ".config").write_text("\n".join(build.KERNEL_DRIVER_CONFIG))
             (kernel_dir / ".vermagic").write_text("test\n")
             shipped = target / "packages"
             shipped.mkdir()
             for name in build.KERNEL_MODULES:
-                (shipped / f"{name}-6.12.112-r{release}.apk").touch()
+                (shipped / f"{name}-{kernel_version}-r{release}.apk").touch()
             (shipped / f"kmod-ifb-6.12.111-r{release}.apk").touch()
-            (shipped / f"kmod-ifb-6.12.112-r{release}.apk").unlink()
+            (shipped / f"kmod-ifb-{kernel_version}-r{release}.apk").unlink()
             with patch.object(build, "verify_image"), patch.object(build, "run"):
                 with self.assertRaisesRegex(SystemExit, "ships as 6.12.111"):
                     build.collect(tree, Path(temp) / "output")
@@ -496,23 +538,41 @@ class BuildTests(unittest.TestCase):
             self.make_config(tree)
             build.check_config(tree)
 
-    def test_rk3399_o3_changes_only_the_target_optimization_line(self):
+    def test_rk3399_o3_selects_target_optimization_and_sdk(self):
         baseline = build.configured_seed("baseline")
         tuned = build.configured_seed("rk3399-o3")
         self.assertEqual(baseline, (build.HERE / "config.seed").read_text())
-        self.assertEqual(tuned.replace(build.target_option("rk3399-o3"),
-                                       build.target_option("baseline")), baseline)
+        self.assertEqual(tuned.removesuffix("CONFIG_SDK=y\n").replace(
+            build.target_option("rk3399-o3"), build.target_option("baseline")), baseline)
+        self.assertTrue(tuned.endswith("CONFIG_SDK=y\n"))
         with tempfile.TemporaryDirectory() as temp:
             tree = Path(temp)
             self.make_config(tree)
             config = tree / ".config"
             config.write_text(config.read_text().replace(build.target_option("baseline"),
                                                           build.target_option("rk3399-o3")))
+            with self.assertRaisesRegex(SystemExit, "SDK for the rk3399-o3 build"):
+                build.check_config(tree, "rk3399-o3")
+            config.write_text(config.read_text() + "CONFIG_SDK=y\n")
             build.check_config(tree, "rk3399-o3")
             with self.assertRaisesRegex(SystemExit, "target C/C\\+\\+ flags for baseline"):
                 build.check_config(tree)
         with self.assertRaisesRegex(SystemExit, "Unknown R4S build profile"):
             build.configured_seed("native")
+
+    def test_o3_sdk_archive_must_exist_and_not_publish_private_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            with self.assertRaisesRegex(SystemExit, "non-empty matching"):
+                build.check_sdk(target)
+            archive = target / "openwrt-sdk-rockchip-armv8_gcc-test.Linux-x86_64.tar.zst"
+            archive.write_text("archive fixture")
+            members = "sdk/Config-build.in\nsdk/include/kernel.mk\nsdk/key-build.pub\n"
+            with patch.object(build, "run", return_value=members):
+                build.check_sdk(target)
+            with patch.object(build, "run", return_value=members + "sdk/sub/private-key.pem\n"):
+                with self.assertRaisesRegex(SystemExit, "signing material"):
+                    build.check_sdk(target)
 
     def test_additional_patches_are_valid_diffs(self):
         for path in (build.HERE / "patches").glob("*.patch"):
@@ -724,17 +784,14 @@ class BuildTests(unittest.TestCase):
     def test_backports_must_land_in_the_prepared_tree(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = Path(temp)
+            self.backport_fixture(tree)
             patches = tree / "package/network/services/dnsmasq/patches"
-            patches.mkdir(parents=True)
-            for i, name in enumerate(build.DNSMASQ_PATCHES, 5):
-                (patches / f"{i:03}-{name}").write_text(
-                    "--- a/src/cache.c\n+++ b/src/cache.c\n@@ -1 +1 @@\n-store_name\n+store_name_fixed\n")
-            (tree / "package/network/services/dnsmasq/Makefile").write_text("PKG_RELEASE:=2\n")
-            (tree / "package/network/services/uhttpd").mkdir(parents=True)
-            (tree / "package/network/services/uhttpd/Makefile").write_text(
-                f"PKG_RELEASE:=1\nPKG_SOURCE_DATE:={build.UHTTPD_SOURCE_DATE}\n"
-                f"PKG_SOURCE_VERSION:={build.UHTTPD_SOURCE_VERSION}\n")
             build.check_package_backports(tree)
+            security_patch = patches / "026-fix.patch"
+            security_patch.unlink()
+            with self.assertRaisesRegex(SystemExit, "security series missing or ambiguous: 026"):
+                build.check_package_backports(tree)
+            security_patch.touch()
             first = patches / f"005-{build.DNSMASQ_PATCHES[0]}"
             first.unlink()
             with self.assertRaisesRegex(SystemExit, "host-load backport patch missing"):

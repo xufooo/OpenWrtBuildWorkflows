@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: r4s-${{ github.ref }}${{ inputs.profile == 'rk3399-o3' && '-rk3399-o3' || '' }}
+  group: r4s-${{ github.ref }}${{ (inputs.profile == 'rk3399-o3' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[r4s-o3] '))) && '-rk3399-o3' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -28,9 +28,11 @@ jobs:
     env:
       TZ: Asia/Shanghai
       GOMAXPROCS: '2'
-      R4S_BUILD_PROFILE: ${{ inputs.profile || 'baseline' }}
+      R4S_BUILD_PROFILE: ${{ (inputs.profile == 'rk3399-o3' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[r4s-o3] '))) && 'rk3399-o3' || 'baseline' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc

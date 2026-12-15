@@ -1,6 +1,6 @@
 # R4S firmware build
 
-OpenWrt 25.12 maintenance snapshot with Linux 6.12.120, rockchip/armv8,
+OpenWrt 25.12 maintenance snapshot with Linux 6.12.121, rockchip/armv8,
 NanoPi R4S squashfs image. The base commit, official 25.12 feeds and extra
 package repositories are pinned in sources.lock.json. This is not a new
 official point release.
@@ -20,16 +20,18 @@ personal configuration, CPU overclock or vermagic override is imported.
 This is now a patched kernel. Its package release is 1002, distinct from the
 official release, so official kmods cannot silently replace the matching ones.
 Use modules from the same build archive; do not force-install official kmods.
-Clock and network driver selections remain upstream defaults. User-space C/C++
+Driver selection and clock policy remain upstream defaults. User-space C/C++
 packages use -O2 instead of -Os, retaining the generic AArch64 CPU selection;
 this does not change Go optimization, kernel flags or promise a throughput gain.
 
-The manual `rk3399-o3` workflow profile instead uses
+The `rk3399-o3` workflow profile instead uses
 `-O3 -pipe -mcpu=generic -mtune=cortex-a72.cortex-a53` for packages that honor
 the target C/C++ flags. It tunes scheduling without enabling extra ISA
 extensions, and does not change kernel compilation, Go flags or router
-settings. Automatic push builds remain `baseline`. The build profile and
-flags are recorded in the artifact provenance. Compare CPU use, image size
+settings. Manual dispatch can select either profile. A push whose head
+commit subject begins `[r4s-o3] ` runs one O3 build instead of a baseline
+build; ordinary pushes still build `baseline`. The build profile and flags are
+recorded in the artifact provenance. Compare CPU use, image size
 and service behavior against a baseline from the same source revision; a
 firmware build alone is not evidence of a throughput gain.
 
@@ -51,7 +53,10 @@ Pushes to r4s-build start GitHub Actions. Later runs may be
 started manually. Builds do not cancel other running builds.
 
 Artifacts include firmware, checksums, package manifest, full build config,
-source/feed revisions and APK packages/indexes. Private signing keys are not
+source/feed revisions and APK packages/indexes. O3 builds also archive the
+matching Linux-host OpenWrt SDK, using the same source and toolchain as the
+firmware. Use the accompanying locks for later package builds; package
+recipes outside the SDK and installation trust remain separate. Private signing keys are not
 uploaded. Official device package repository configuration is retained.
 The upstream target checksum file is named `openwrt-sha256sums` in the archive;
 `SHA256SUMS` covers all collected files. Their names remain distinct on
@@ -70,9 +75,16 @@ build is not a claim of hardware boot validation or increased performance.
 
 ## Additional integrations
 
-- Use the maintenance branch's dnsmasq 2.93 updates, including the large hosts
-  reload fix, and the official uhttpd request-slot update. The base already
-  includes these commits; no duplicate backports or MosDNS settings are added.
+- Use the maintenance branch's dnsmasq 2.93-r5, OpenSSL 3.5.10-r1 and
+  uhttpd updates from the pinned source, not duplicate patches or DNS settings.
+- Apply the complete five-file stmmac change from Linux 6.12.121 to 6.12.122,
+  including the non-XDP RX copy avoidance and its companion fixes. The SDK and
+  firmware still target 6.12.121; CI matches the five prepared files to their
+  exact stable hashes. Drop the backport when the pins include it upstream
+  instead of applying it twice.
+- Enable CPU frequency cooling for rockchip/armv8, following the upstream
+  Rockchip thermal fix. No clock governor, temperature trip, GPU, or network
+  settings are changed. CI checks the final kernel config.
 - Carry the upstream PPPoE session lookup, VLAN flowtable key and post-decap
   transport header fixes. Retain the local PPPoE GRO/GSO corrections and
   rebase FullCone's NAT context onto the upstream range initialization.
@@ -87,8 +99,8 @@ build is not a claim of hardware boot validation or increased performance.
 Use the upstream Firewall page's software flow offloading option. The retired
 r4s-accel package, device allowlist page and its fw4/PassWall/SQM lifecycle hooks
 are removed. No replacement forwarding chain, automatic China-IP classifier,
-SFE, NATFlow or conntrack-flushing service is added. PassWall and SQM source
-scripts remain unmodified by this build.
+SFE, NATFlow or conntrack-flushing service is added. PassWall and the SQM profile remain unchanged; the SQM runner only has the
+startup-failure reporting fix described below.
 
 The image keeps upstream initial offloading settings; it does not enable
 software or hardware offloading automatically. FullCone remains a separate,
