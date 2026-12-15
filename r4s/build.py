@@ -239,6 +239,26 @@ def check_net_tune(tree):
             raise SystemExit(f"R4S network tuning source missing or changed: {relative}")
 
 
+def prepare_sqm_backport(tree):
+    recipe = tree / "feeds/packages/net/sqm-scripts/Makefile"
+    spec = LOCK["sqm"]
+    body = recipe.read_text()
+    for value in (f"PKG_SOURCE_VERSION:={spec['source_commit']}", "PKG_VERSION:=1.7.2"):
+        if value not in body.splitlines():
+            raise SystemExit("SQM source revision changed; recheck the startup failure backport")
+    name = "001-sqm-propagate-shaping-startup-failures.patch"
+    patch = HERE / "patches" / name
+    if (hashlib.sha256(patch.read_bytes()).hexdigest() != spec["patch_sha256"]
+            or patch.read_bytes().splitlines()[0].split()[1].decode() != spec["backport_commit"]):
+        raise SystemExit("SQM startup failure patch does not match its upstream pin")
+    destination = recipe.parent / "patches" / name
+    if destination.exists():
+        raise SystemExit(f"Refusing to overwrite {destination}")
+    replace_once(recipe, "\nPKG_RELEASE:=1\n", "\nPKG_RELEASE:=2\n")
+    destination.parent.mkdir(exist_ok=True)
+    shutil.copyfile(patch, destination)
+
+
 def prepare_integrations(tree):
     destinations = {
         "pcie-reset.patch": "target/linux/rockchip/patches-6.12/402-1-r4s-pcie-reset.patch",
@@ -296,6 +316,7 @@ def prepare(tree, profile="baseline"):
                  tree / "feeds" / name)
     run("./scripts/feeds", "update", "-a", cwd=tree)
     run("./scripts/feeds", "install", "-a", cwd=tree)
+    prepare_sqm_backport(tree)
     prepare_fullcone(tree)
     extras = tree / "package" / "r4s-extras"
     for name, spec in LOCK["extras"].items():

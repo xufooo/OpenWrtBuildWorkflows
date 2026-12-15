@@ -12,6 +12,11 @@
     "telephony": "c58ec5a6703966dcccb53d0919698c8aba3a9ef5",
     "video": "094bf58da6682f895255a35a84349a79dab4bf95"
   },
+  "sqm": {
+    "source_commit": "20ba92639546075d8e39346dcb88a3cdfe8ee903",
+    "backport_commit": "5572ae1496ec95bdee91a2c9b381919fe40821af",
+    "patch_sha256": "2d4479b454008ef207dd7bdb195174840bb37a97dcc7948601a1e546cb453ff6"
+  },
   "fullcone": {
     "url": "https://github.com/QiuSimons/YAOF.git",
     "commit": "8f53c9e82281550477804102e2538486ef13838b",

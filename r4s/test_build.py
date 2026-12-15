@@ -101,6 +101,28 @@ class BuildTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
 
+    def sqm_recipe_fixture(self, tree, current=True):
+        recipe = tree / "feeds/packages/net/sqm-scripts/Makefile"
+        recipe.parent.mkdir(parents=True, exist_ok=True)
+        source = build.LOCK["sqm"]["source_commit"] if current else "different-source"
+        recipe.write_text(f"PKG_SOURCE_VERSION:={source}\nPKG_VERSION:=1.7.2\nPKG_RELEASE:=1\n")
+        return recipe
+
+    def test_sqm_backport_only_updates_pinned_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            recipe = self.sqm_recipe_fixture(tree, current=False)
+            with self.assertRaisesRegex(SystemExit, "SQM source revision changed"):
+                build.prepare_sqm_backport(tree)
+            self.assertFalse((recipe.parent / "patches").exists())
+            recipe = self.sqm_recipe_fixture(tree)
+            original = recipe.read_text()
+            build.prepare_sqm_backport(tree)
+            self.assertEqual(recipe.read_text(), original.replace("PKG_RELEASE:=1", "PKG_RELEASE:=2"))
+            patch, = (recipe.parent / "patches").glob("*.patch")
+            self.assertEqual(hashlib.sha256(patch.read_bytes()).hexdigest(),
+                             build.LOCK["sqm"]["patch_sha256"])
+
     def fullcone_fixture(self, tree):
         target = tree / "target/linux/rockchip/Makefile"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +142,7 @@ class BuildTests(unittest.TestCase):
                     self.backport_fixture(destination)
                     self.fullcone_fixture(destination)
                     self.integration_fixture(destination)
+                    self.sqm_recipe_fixture(destination)
                     golang = destination / "feeds/packages/lang/golang/golang1.27/Makefile"
                     golang.parent.mkdir(parents=True)
                     golang.touch()

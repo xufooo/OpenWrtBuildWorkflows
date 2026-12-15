@@ -115,6 +115,11 @@ the final SquashFS contents and package manifest, then publishes the firmware.
 These build checks are not a device boot or performance certification; CI does
 not perform router experiments or import private device test records.
 
+The sqm-scripts 1.7.2 package carries upstream startup failure reporting
+(commit 5572ae1) as release 2. A failed new queue is no longer reported as
+started by the SQM runner. This does not change the CAKE profile, rates,
+CPU affinity, or the default disabled SQM configuration.
+
 ## R4S network tuning candidate
 
 This candidate keeps the official driver selection and SQM package.
